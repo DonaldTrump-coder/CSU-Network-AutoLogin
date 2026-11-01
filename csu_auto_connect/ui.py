@@ -40,6 +40,8 @@ from .portal import (
     get_all_portal_defaults,
     get_portal_defaults,
     login_once,
+    login_already_online,
+    login_credentials_rejected,
     normalize_user_account,
     probe_ipconfig_ipv4,
     probe_ipconfig_wlan_mac,
@@ -65,6 +67,9 @@ class MainWindow(QMainWindow):
 
         self._cfg = cfg
         self._running = False
+        self._starting = False
+        self._thread: QThread | None = None
+        self._worker: AutoConnectWorker | None = None
         self._theme_mode = cfg.theme
 
         self.setWindowTitle("CSU Auto Connect")
@@ -371,10 +376,6 @@ class MainWindow(QMainWindow):
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
 
-        # Worker thread
-        self._thread: QThread | None = None
-        self._worker: AutoConnectWorker | None = None
-
         # One-shot task (probe/test) thread
         self._oneshot_thread: QThread | None = None
         self._oneshot_worker: OneShotWorker | None = None
@@ -422,14 +423,15 @@ class MainWindow(QMainWindow):
             widget.style().polish(widget)
 
     def _update_toggle_button(self) -> None:
-        if self._running:
-            self.btn_toggle.setText("停止服务")
+        if self._running or self._starting:
+            self.btn_toggle.setText("取消启动" if self._starting else "停止服务")
             self.btn_toggle.setObjectName("StopButton")
             self.btn_toggle.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaStop))
         else:
             self.btn_toggle.setText("启动服务")
             self.btn_toggle.setObjectName("PrimaryButton")
             self.btn_toggle.setIcon(self.style().standardIcon(QStyle.StandardPixmap.SP_MediaPlay))
+        self.btn_toggle.setEnabled(self._running or self._starting or self._thread is None)
 
         # Refresh style after objectName change
         self.btn_toggle.style().unpolish(self.btn_toggle)
@@ -472,12 +474,12 @@ class MainWindow(QMainWindow):
     def _infer_status_kind(self, s: str) -> str:
         if not s:
             return "stopped"
-        if any(x in s for x in ("失败", "异常")):
+        if any(x in s for x in ("失败", "异常", "错误", "未启动", "密码未验证", "未连通")):
             return "error"
-        if any(x in s for x in ("探测", "测试", "登录中", "启动中", "停止中", "忙碌")):
-            return "busy"
         if any(x in s for x in ("在线", "已认证", "成功")):
             return "online"
+        if any(x in s for x in ("探测", "测试", "登录中", "启动中", "停止中", "忙碌")):
+            return "busy"
         if "停止" in s:
             return "stopped"
         return "stopped"
@@ -623,14 +625,20 @@ class MainWindow(QMainWindow):
             self.append_log(f"更新自启失败: {e!r}")
 
     def on_start(self):
-        if self._running:
+        if self._running or self._starting or self._thread is not None:
             return
 
         self._save_current_config()
-        self.append_log("后台服务启动")
-        self.set_status("启动中...")
+        if not self._cfg.user_account or not self._cfg.user_password:
+            self.append_log("请填写账号和密码后再启动服务")
+            self.set_status("启动失败：账号密码为空")
+            return
+        self._starting = True
+        self._update_toggle_button()
+        self.append_log("正在验证账号；认证通过后启动后台服务")
+        self.set_status("启动中：验证账号...")
 
-        self._thread = QThread()
+        self._thread = QThread(self)
         self._worker = AutoConnectWorker(self._cfg)
         self._worker.moveToThread(self._thread)
         self._thread.started.connect(self._worker.run)
@@ -640,6 +648,7 @@ class MainWindow(QMainWindow):
         self._worker.running.connect(self._on_running_changed)
         self._worker.finished.connect(self._thread.quit)
         self._worker.finished.connect(self._worker.deleteLater)
+        self._thread.finished.connect(self._on_service_thread_finished)
         self._thread.finished.connect(self._thread.deleteLater)
         self._thread.start()
 
@@ -654,12 +663,25 @@ class MainWindow(QMainWindow):
 
     def _on_running_changed(self, running: bool):
         self._running = running
+        self._starting = False
         self._update_toggle_button()
         if not running and self.lbl_status.text() == "停止中...":
             self.set_status("已停止")
 
+    @Slot()
+    def _on_service_thread_finished(self):
+        # finished can be emitted before native thread cleanup has returned.
+        # Join before releasing the last Python reference to the QThread.
+        if self._thread is not None:
+            self._thread.wait()
+        self._worker = None
+        self._thread = None
+        self._starting = False
+        self._running = False
+        self._update_toggle_button()
+
     def on_toggle(self):
-        if self._running:
+        if self._running or self._starting:
             self.on_stop()
         else:
             self.on_start()
@@ -766,6 +788,8 @@ class MainWindow(QMainWindow):
                 )
             res = login_once(s, url, timeout_sec=8.0, referer=referer or None)
             online = test_internet(s, timeout_sec=3.0)
+            rejected = login_credentials_rejected(res)
+            authenticated = res.ok or login_already_online(res)
             return {
                 "ok": res.ok,
                 "online": online,
@@ -776,6 +800,8 @@ class MainWindow(QMainWindow):
                 "login_url": redact_login_url(url),
                 "mac": wlan_user_mac or "000000000000",
                 "result": res.result,
+                "credentials_rejected": rejected,
+                "portal_authenticated": authenticated,
             }
 
         def on_ok(obj):
@@ -792,12 +818,20 @@ class MainWindow(QMainWindow):
                 self.append_log("测试登录：认证成功")
                 self.set_status("成功")
                 return
-            if isinstance(obj, dict) and obj.get("online"):
-                self.append_log("测试登录：已在线（无需重复认证）")
-                self.set_status("在线")
+            if isinstance(obj, dict) and obj.get("credentials_rejected"):
+                self.append_log("测试登录：账号或密码错误，请检查后重试")
+                self.set_status("认证失败：账号或密码错误")
                 return
-            self.append_log(f"测试登录：返回 {obj!r}")
-            self.set_status("完成")
+            if isinstance(obj, dict) and obj.get("portal_authenticated"):
+                self.append_log("测试登录：当前 IP 已在线，门户未验证本次输入的密码")
+                self.set_status("已在线（密码未验证）")
+                return
+            detail = str(obj.get("msg") or "认证服务器未返回有效结果") if isinstance(obj, dict) else "认证服务器未返回有效结果"
+            for secret in (cfg.user_password, cfg.user_account):
+                if secret:
+                    detail = detail.replace(secret, "[redacted]")
+            self.append_log(f"测试登录：认证未通过，{' '.join(detail.split())[:300]}")
+            self.set_status("认证失败")
 
         def on_err(err: str):
             self.append_log(f"测试登录：异常 {err}")
@@ -894,6 +928,7 @@ class MainWindow(QMainWindow):
 def parse_args(argv: list[str]) -> argparse.Namespace:
     p = argparse.ArgumentParser(add_help=False)
     p.add_argument("--start-minimized", action="store_true")
+    p.add_argument("--smoke-test", action="store_true")
     return p.parse_args(argv)
 
 
@@ -902,7 +937,8 @@ def run(argv: list[str]) -> int:
     from pathlib import Path
 
     args = parse_args(argv)
-    cfg = load_ini(config_path())
+    # Build verification must never authenticate using saved credentials.
+    cfg = Config(connect_on_launch=False, autostart=False) if args.smoke_test else load_ini(config_path())
 
     app = QApplication(sys.argv[:1])
     app.setQuitOnLastWindowClosed(False)
@@ -936,4 +972,6 @@ def run(argv: list[str]) -> int:
     win = MainWindow(cfg, start_minimized=start_min)
     if not start_min:
         win.show()
+    if args.smoke_test:
+        QTimer.singleShot(1000, app.quit)
     return app.exec()

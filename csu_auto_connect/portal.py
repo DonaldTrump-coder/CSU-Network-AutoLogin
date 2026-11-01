@@ -574,7 +574,7 @@ def build_login_url_v4(
 
 
 def _parse_jsonp(text: str) -> Optional[dict]:
-    m = re.search(r"\((\{.*\})\)\s*$", text.strip())
+    m = re.search(r"\((\{.*\})\)\s*;?\s*$", text.strip(), re.S)
     if not m:
         return None
     try:
@@ -649,51 +649,37 @@ def login_once(
     )
 
 
-def _host_in_portal(url: str) -> bool:
-    try:
-        host = urlparse(url).hostname or ""
-    except Exception:
-        return False
-    portal_hosts = {"portal.csu.edu.cn", "10.1.1.1", "10.255.254.11"}
-    return host in portal_hosts
+def login_already_online(result: LoginResult) -> bool:
+    message = (result.msg_decoded or result.msg or "").lower()
+    # A numeric error code alone is not enough; portal versions differ.
+    return any(value in message for value in ("已经在线", "已在线", "already online"))
+
+
+def login_credentials_rejected(result: LoginResult) -> bool:
+    message = (result.msg_decoded or result.msg or "").lower()
+    return (
+        any(value in message for value in ("密码错误", "密码不正确", "账号或密码", "帐号或密码", "用户名或密码", "账号不存在", "用户不存在", "invalid credentials"))
+        or ("password" in message and any(value in message for value in ("error", "incorrect", "invalid", "wrong", "fail")))
+    )
 
 
 def test_internet(session: requests.Session, timeout_sec: float = 3.0) -> bool:
+    # Only accept known probe payloads. A captive portal can return HTTP 200
+    # with arbitrary HTML/JavaScript, even without familiar login keywords.
     probes = [
-        ("http://neverssl.com/", None),
-        ("http://www.baidu.com", None),
-        ("http://www.qq.com", None),
-        ("http://www.bing.com", None),
         ("http://www.msftconnecttest.com/connecttest.txt", b"Microsoft Connect Test"),
+        ("http://www.msftncsi.com/ncsi.txt", b"Microsoft NCSI"),
     ]
-    portal_markers = (
-        "eportal",
-        "portal.csu.edu.cn",
-        "drcom",
-        "校园网",
-        "上网认证",
-        "认证",
-        "登录",
-    )
     for url, expect in probes:
         try:
-            r = session.get(url, timeout=timeout_sec, allow_redirects=True)
+            r = session.get(
+                url, timeout=timeout_sec, allow_redirects=False,
+                headers={"Cache-Control": "no-cache", "Pragma": "no-cache"},
+            )
         except requests.RequestException:
             continue
-        if _host_in_portal(r.url):
-            continue
-        if r.status_code == 204:
+        if r.status_code == 200 and r.url == url and (r.content or b"").strip() == expect:
             return True
-        if r.status_code == 200:
-            # Captive portals may return 200 with a login page body.
-            if (r.headers.get("Content-Type", "").lower().startswith("text/html")) or expect is None:
-                text = _decode_text(r)[:2000].lower()
-                if any(m in text for m in portal_markers):
-                    continue
-            if expect is None:
-                return True
-            if expect in (r.content or b""):
-                return True
     return False
 
 

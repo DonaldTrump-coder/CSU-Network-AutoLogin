@@ -1,14 +1,18 @@
+param([switch]$NoOpen)
+
 $ErrorActionPreference = 'Stop'
 
 $name = 'csu_auto_connect'
 
-# If the app is running, files in dist/workpath may be locked and cause build failures.
-cmd /c "taskkill /F /IM $name.exe >nul 2>nul" | Out-Null
-
 $distPath = Join-Path $PSScriptRoot "dist"
 $workPath = Join-Path $env:TEMP "pyinstaller-$name"
-$specPath = Join-Path $PSScriptRoot ".pyinstaller"
+$specPath = Join-Path $PSScriptRoot "packaging\csu_auto_connect.spec"
 $outDir = Join-Path $distPath $name
+$outExe = Join-Path $outDir "$name.exe"
+# Stop only this build's executable, preserving other installed copies.
+Get-Process -Name $name -ErrorAction SilentlyContinue |
+  Where-Object { $_.Path -eq $outExe } |
+  Stop-Process -Force
 $savedConfig = Join-Path $outDir "config.ini"
 $configBackup = $null
 
@@ -21,18 +25,18 @@ if (Test-Path -LiteralPath $savedConfig) {
 $conda = Get-Command conda -ErrorAction SilentlyContinue
 
 $pyinstallerArgs = @(
-  "--noconsole",
-  "--name", $name,
   "--clean",
   "--noconfirm",
   "--distpath", $distPath,
   "--workpath", $workPath,
-  "--specpath", $specPath,
-  "csu_auto_connect\\main.py"
+  $specPath
 )
 
 try {
-  if ($conda) {
+  $localPython = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
+  if (Test-Path -LiteralPath $localPython) {
+    & $localPython -m PyInstaller @pyinstallerArgs
+  } elseif ($conda) {
     conda run -n csu_auto_connect pyinstaller @pyinstallerArgs
   } else {
     pyinstaller @pyinstallerArgs
@@ -51,12 +55,10 @@ try {
   }
 }
 
-$outExe = Join-Path $outDir "$name.exe"
-
 Write-Host ("Built: {0}" -f $outExe)
 Write-Host "NOTE: Please run the EXE from dist\\. Do NOT run anything under build\\."
 Write-Host "If you copy it elsewhere, copy the whole folder (including _internal\\), not just the .exe."
 
-if (Test-Path $outDir) {
+if (-not $NoOpen -and (Test-Path $outDir)) {
   Start-Process explorer.exe $outDir | Out-Null
 }
