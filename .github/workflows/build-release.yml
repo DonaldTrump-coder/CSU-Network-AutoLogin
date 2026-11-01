@@ -73,6 +73,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
+          name: CSU Auto Connect ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
           files: |
             ${{ steps.pkg.outputs.zip }}
             ${{ steps.pkg.outputs.sha }}
