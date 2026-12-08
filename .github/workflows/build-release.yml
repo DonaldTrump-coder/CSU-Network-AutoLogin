@@ -27,17 +27,15 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
+      - name: Regression tests
+        run: python -m unittest discover -s tests -v
+
       - name: Build (PyInstaller)
         run: |
-          pyinstaller `
-            --noconsole `
-            --name csu_auto_connect `
-            --clean `
-            --noconfirm `
-            --distpath dist `
-            --workpath build `
-            --specpath .pyinstaller `
-            csu_auto_connect\main.py
+          ./build.ps1 -NoOpen
+
+      - name: Verify packaged EXE starts
+        run: python tests/smoke_exe.py dist/csu_auto_connect/csu_auto_connect.exe
 
       - name: Package Zip
         id: pkg
@@ -75,6 +73,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
+          name: CSU Auto Connect ${{ github.ref_name }}
+          body_path: RELEASE_NOTES.md
           files: |
             ${{ steps.pkg.outputs.zip }}
             ${{ steps.pkg.outputs.sha }}

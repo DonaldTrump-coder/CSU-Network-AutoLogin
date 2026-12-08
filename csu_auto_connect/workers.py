@@ -14,11 +14,12 @@ from .portal import (
     get_portal_defaults,
     internet_is_confirmed,
     login_once,
+    login_already_online,
+    login_credentials_rejected,
     normalize_user_account,
     probe_ipconfig_ipv4,
     probe_ipconfig_wlan_mac,
     probe_wlan_user_ip,
-    redact_login_url,
     test_internet,
 )
 
@@ -54,8 +55,20 @@ class AutoConnectWorker(QObject):
 
     @Slot()
     def run(self) -> None:
-        self.running.emit(True)
+        validated = False
+
+        def report_failure(status: str, detail: str) -> None:
+            # Portal messages can echo input. Never put credentials in logs.
+            for secret in (self._cfg.user_password, self._cfg.user_account):
+                if secret:
+                    detail = detail.replace(secret, "[redacted]")
+            self.log.emit(" ".join(detail.split())[:400])
+            self.status.emit(status)
+
         try:
+            if not self._cfg.user_account.strip() or not self._cfg.user_password:
+                report_failure("启动失败：账号密码为空", "请填写账号和密码后再启动服务")
+                return
             while not self._stop.is_set():
                 cfg = self._cfg
                 interval = max(5, int(cfg.interval_sec))
@@ -67,13 +80,12 @@ class AutoConnectWorker(QObject):
                         if verbose or force:
                             self.log.emit(msg)
 
-                    if cfg.mode == "detect":
+                    if validated and cfg.mode == "detect":
                         # In detect mode, skip login if already online.
                         if internet_is_confirmed(self._session, timeout_sec=3.0):
                             self.status.emit("在线")
                             self._stop.wait(interval)
                             continue
-                        _log("断网，尝试重连", force=True)
 
                     self.status.emit("探测 IP...")
                     defaults, probe_url, login_url, js_version, extra_params, referer = _resolve_portal_settings(cfg)
@@ -97,6 +109,9 @@ class AutoConnectWorker(QObject):
                             only_status=only_status,
                         )
                     if not ip:
+                        if not validated:
+                            report_failure("启动失败：未获取到 IP", "未获取到校园网 IP，请检查网络连接后重试")
+                            return
                         _log("未探测到 wlan_user_ip，等待重试", force=True)
                         self.status.emit("未探测到 IP")
                         self._stop.wait(interval)
@@ -104,6 +119,10 @@ class AutoConnectWorker(QObject):
 
                     self.ip_resolved.emit(ip)
                     _log(f"wlan_user_ip={ip}")
+                    if self._stop.is_set():
+                        return
+                    if validated:
+                        _log("尝试重新认证校园网", force=True)
                     self.status.emit("登录中...")
                     if defaults.login_style == "lab":
                         url = build_login_url(
@@ -114,6 +133,9 @@ class AutoConnectWorker(QObject):
                         )
                     else:
                         if not login_url:
+                            if not validated:
+                                report_failure("启动失败：未配置登录地址", "请配置校园网认证地址")
+                                return
                             _log("未配置 PortalLoginUrl，无法登录", force=True)
                             self.status.emit("未配置登录地址")
                             self._stop.wait(interval)
@@ -129,26 +151,48 @@ class AutoConnectWorker(QObject):
                             extra_params=extra_params,
                         )
                     res = login_once(self._session, url, timeout_sec=8.0, referer=referer or None)
+                    if self._stop.is_set():
+                        return
                     if res.ok:
-                        _log("已重连", force=True)
+                        if not validated:
+                            validated = True
+                            self.running.emit(True)
+                            _log("账号认证通过，后台服务启动成功", force=True)
+                        else:
+                            _log("校园网认证成功", force=True)
                         self.status.emit("已认证")
                     else:
+<<<<<<< HEAD
                         # Many portals return non-success codes even if you're already online.
                         if test_internet(self._session, timeout_sec=3.0):
                             _log("认证未确认，但外网探测成功，当前在线", force=True)
                             self.status.emit("在线")
+=======
+                        detail = res.msg_decoded or res.msg or "认证服务器未返回有效结果，请检查网络或认证地址"
+                        if login_credentials_rejected(res):
+                            report_failure("认证失败：账号或密码错误", f"账号或密码错误：{detail}")
+                            return
+                        already_online = login_already_online(res)
+                        if not validated:
+                            if already_online:
+                                report_failure("未启动：密码尚未验证", "当前 IP 已在线，门户没有验证本次输入的密码。请先在认证网页手动注销，再启动服务完成认证")
+                            else:
+                                report_failure("启动失败：认证未通过", f"认证未通过：{detail}（ret_code={res.ret_code}）")
+                            return
+                        if already_online:
+                            _log("门户报告已在线，但外网未连通；请检查网络类型，稍后重试", force=True)
+                            self.status.emit("外网未连通：请检查网络类型")
+>>>>>>> a06ac6bc7dfdd14190595aa38282688fea391afd
                         else:
                             extra = ""
                             if res.ret_code is not None:
                                 extra += f" ret_code={res.ret_code}"
-                            if res.msg_decoded:
-                                extra += f" msg={res.msg_decoded}"
-                            _log(f"认证失败{extra}", force=True)
-                            self.status.emit("认证失败")
+                            report_failure("认证失败", f"认证失败{extra}：{detail}")
 
                 except Exception as e:
-                    self.log.emit(f"异常: {e!r}")
-                    self.status.emit("异常")
+                    report_failure("启动失败：网络或认证异常" if not validated else "异常", f"网络或认证异常：{type(e).__name__}")
+                    if not validated:
+                        return
 
                 self._stop.wait(interval)
         finally:

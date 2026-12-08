@@ -3,6 +3,7 @@ dist/
 build/
 release/
 *.spec
+!packaging/*.spec
 __pycache__/
 *.pyc
 .venv/
