@@ -103,6 +103,12 @@ def get_all_portal_defaults() -> list[PortalDefaults]:
     return list(_PORTAL_DEFAULTS.values())
 
 
+def create_direct_session() -> requests.Session:
+    session = requests.Session()
+    session.trust_env = False
+    return session
+
+
 def _decode_text(resp: requests.Response) -> str:
     # Prefer declared encoding; portal is usually gb2312/gbk.
     enc = None
@@ -609,7 +615,13 @@ def login_once(
         r = session.get(url, timeout=timeout_sec, allow_redirects=True, headers=headers, verify=verify_tls)
         text = _decode_text(r)
     except requests.RequestException as e:
-        return LoginResult(ok=False, raw=str(e))
+        parsed = urlparse(url)
+        host = parsed.hostname or "unknown"
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        return LoginResult(
+            ok=False,
+            raw=f"门户请求未完成：{type(e).__name__}（{host}:{port}），未收到认证响应",
+        )
 
     data = _parse_jsonp(text)
     if not data:
@@ -660,11 +672,8 @@ def _host_in_portal(url: str) -> bool:
 
 def test_internet(session: requests.Session, timeout_sec: float = 3.0) -> bool:
     probes = [
-        ("http://neverssl.com/", None),
-        ("http://www.baidu.com", None),
-        ("http://www.qq.com", None),
-        ("http://www.bing.com", None),
-        ("http://www.msftconnecttest.com/connecttest.txt", b"Microsoft Connect Test"),
+        ("https://connectivitycheck.gstatic.com/generate_204", 204, None),
+        ("https://www.msftconnecttest.com/connecttest.txt", 200, b"Microsoft Connect Test"),
     ]
     portal_markers = (
         "eportal",
@@ -674,27 +683,36 @@ def test_internet(session: requests.Session, timeout_sec: float = 3.0) -> bool:
         "上网认证",
         "认证",
         "登录",
+        "authentication required",
+        "network authentication",
     )
-    for url, expect in probes:
+    for url, expected_status, expected_body in probes:
         try:
             r = session.get(url, timeout=timeout_sec, allow_redirects=True)
         except requests.RequestException:
             continue
         if _host_in_portal(r.url):
             continue
-        if r.status_code == 204:
-            return True
-        if r.status_code == 200:
-            # Captive portals may return 200 with a login page body.
-            if (r.headers.get("Content-Type", "").lower().startswith("text/html")) or expect is None:
-                text = _decode_text(r)[:2000].lower()
-                if any(m in text for m in portal_markers):
-                    continue
-            if expect is None:
-                return True
-            if expect in (r.content or b""):
-                return True
+        # A successful TLS connection to the probe host prevents a captive
+        # portal's unrelated HTTP 200 page from being mistaken for internet.
+        if urlparse(r.url).hostname != urlparse(url).hostname:
+            continue
+        if r.status_code != expected_status:
+            continue
+        if expected_body is not None and expected_body not in (r.content or b""):
+            continue
+        text = _decode_text(r)[:2000].lower()
+        if any(marker in text for marker in portal_markers):
+            continue
+        return True
     return False
+
+
+def internet_is_confirmed(session: requests.Session, timeout_sec: float = 3.0) -> bool:
+    if test_internet(session, timeout_sec=timeout_sec):
+        return True
+    time.sleep(0.5)
+    return test_internet(session, timeout_sec=timeout_sec)
 
 
 def redact_login_url(url: str) -> str:
