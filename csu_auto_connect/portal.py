@@ -675,11 +675,19 @@ def login_credentials_rejected(result: LoginResult) -> bool:
     )
 
 
+def _host_in_portal(url: str) -> bool:
+    try:
+        host = urlparse(url).hostname or ""
+    except Exception:
+        return False
+    portal_hosts = {"portal.csu.edu.cn", "10.1.1.1", "10.255.254.11"}
+    return host in portal_hosts
+
+
 def test_internet(session: requests.Session, timeout_sec: float = 3.0) -> bool:
     # Only accept known probe payloads. A captive portal can return HTTP 200
     # with arbitrary HTML/JavaScript, even without familiar login keywords.
     probes = [
-<<<<<<< HEAD
         ("https://connectivitycheck.gstatic.com/generate_204", 204, None),
         ("https://www.msftconnecttest.com/connecttest.txt", 200, b"Microsoft Connect Test"),
     ]
@@ -695,12 +703,6 @@ def test_internet(session: requests.Session, timeout_sec: float = 3.0) -> bool:
         "network authentication",
     )
     for url, expected_status, expected_body in probes:
-=======
-        ("http://www.msftconnecttest.com/connecttest.txt", b"Microsoft Connect Test"),
-        ("http://www.msftncsi.com/ncsi.txt", b"Microsoft NCSI"),
-    ]
-    for url, expect in probes:
->>>>>>> a06ac6bc7dfdd14190595aa38282688fea391afd
         try:
             r = session.get(
                 url, timeout=timeout_sec, allow_redirects=False,
@@ -708,7 +710,6 @@ def test_internet(session: requests.Session, timeout_sec: float = 3.0) -> bool:
             )
         except requests.RequestException:
             continue
-<<<<<<< HEAD
         if _host_in_portal(r.url):
             continue
         # A successful TLS connection to the probe host prevents a captive
@@ -723,18 +724,15 @@ def test_internet(session: requests.Session, timeout_sec: float = 3.0) -> bool:
         if any(marker in text for marker in portal_markers):
             continue
         return True
-=======
-        if r.status_code == 200 and r.url == url and (r.content or b"").strip() == expect:
-            return True
->>>>>>> a06ac6bc7dfdd14190595aa38282688fea391afd
     return False
 
 
-def internet_is_confirmed(session: requests.Session, timeout_sec: float = 3.0) -> bool:
-    if test_internet(session, timeout_sec=timeout_sec):
+def internet_is_confirmed(session: requests.Session, timeout_sec: float = 3.0, probe=None) -> bool:
+    probe = probe or test_internet
+    if probe(session, timeout_sec=timeout_sec):
         return True
     time.sleep(0.5)
-    return test_internet(session, timeout_sec=timeout_sec)
+    return probe(session, timeout_sec=timeout_sec)
 
 
 def redact_login_url(url: str) -> str:

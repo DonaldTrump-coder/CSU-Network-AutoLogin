@@ -819,7 +819,6 @@ class MainWindow(QMainWindow):
                 self.append_log("测试登录：账号或密码错误，请检查后重试")
                 self.set_status("认证失败：账号或密码错误")
                 return
-<<<<<<< HEAD
             if (
                 isinstance(obj, dict)
                 and isinstance(obj.get("raw"), str)
@@ -828,9 +827,6 @@ class MainWindow(QMainWindow):
                 self.append_log(f"测试登录：{obj['raw']}")
                 self.set_status("连接失败")
                 return
-            self.append_log(f"测试登录：返回 {obj!r}")
-            self.set_status("完成")
-=======
             if isinstance(obj, dict) and obj.get("portal_authenticated"):
                 self.append_log("测试登录：当前 IP 已在线，门户未验证本次输入的密码")
                 self.set_status("已在线（密码未验证）")
@@ -841,7 +837,6 @@ class MainWindow(QMainWindow):
                     detail = detail.replace(secret, "[redacted]")
             self.append_log(f"测试登录：认证未通过，{' '.join(detail.split())[:300]}")
             self.set_status("认证失败")
->>>>>>> a06ac6bc7dfdd14190595aa38282688fea391afd
 
         def on_err(err: str):
             self.append_log(f"测试登录：异常 {err}")

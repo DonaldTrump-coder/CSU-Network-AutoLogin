@@ -82,7 +82,7 @@ class AutoConnectWorker(QObject):
 
                     if validated and cfg.mode == "detect":
                         # In detect mode, skip login if already online.
-                        if internet_is_confirmed(self._session, timeout_sec=3.0):
+                        if internet_is_confirmed(self._session, timeout_sec=3.0, probe=test_internet):
                             self.status.emit("在线")
                             self._stop.wait(interval)
                             continue
@@ -162,12 +162,6 @@ class AutoConnectWorker(QObject):
                             _log("校园网认证成功", force=True)
                         self.status.emit("已认证")
                     else:
-<<<<<<< HEAD
-                        # Many portals return non-success codes even if you're already online.
-                        if test_internet(self._session, timeout_sec=3.0):
-                            _log("认证未确认，但外网探测成功，当前在线", force=True)
-                            self.status.emit("在线")
-=======
                         detail = res.msg_decoded or res.msg or "认证服务器未返回有效结果，请检查网络或认证地址"
                         if login_credentials_rejected(res):
                             report_failure("认证失败：账号或密码错误", f"账号或密码错误：{detail}")
@@ -182,7 +176,6 @@ class AutoConnectWorker(QObject):
                         if already_online:
                             _log("门户报告已在线，但外网未连通；请检查网络类型，稍后重试", force=True)
                             self.status.emit("外网未连通：请检查网络类型")
->>>>>>> a06ac6bc7dfdd14190595aa38282688fea391afd
                         else:
                             extra = ""
                             if res.ret_code is not None:
